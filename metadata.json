@@ -1,0 +1,5 @@
+{
+  "name": "VirtuosoMix",
+  "description": "A professional-grade dual-deck DJ application with automix capabilities, 3-band EQ, and real-time spectral visualization.",
+  "requestFramePermissions": []
+}
