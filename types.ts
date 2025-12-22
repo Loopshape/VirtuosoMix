@@ -18,6 +18,7 @@ export interface DeckState {
     low: number;
   };
   cues: number[];
+  bpm: number | null; // Added for BPM detection
 }
 
 export interface AudioEngine {
@@ -29,4 +30,12 @@ export interface AutomixState {
   active: boolean;
   transitioning: boolean;
   nextDeck: DeckId | null;
+}
+
+export interface PlaylistItem {
+  id: string; // Unique identifier for the track
+  file: File;
+  title: string;
+  duration: number;
+  bpm: number | null;
 }

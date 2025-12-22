@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc } from 'lucide-react';
+import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc, Play } from 'lucide-react';
 import Deck, { DeckHandle } from './components/Deck';
-import { AudioEngine } from './types';
+import { AudioEngine, PlaylistItem, DeckId } from './types';
 
 const App: React.FC = () => {
   const [engine, setEngine] = useState<AudioEngine | null>(null);
@@ -10,6 +10,9 @@ const App: React.FC = () => {
   const [automixEnabled, setAutomixEnabled] = useState(false);
   const [activeDeck, setActiveDeck] = useState<'A' | 'B'>('A');
   const [isStarted, setIsStarted] = useState(false);
+  const [playlist, setPlaylist] = useState<PlaylistItem[]>([]);
+  const [currentPlaylistIndexA, setCurrentPlaylistIndexA] = useState<number | null>(null);
+  const [currentPlaylistIndexB, setCurrentPlaylistIndexB] = useState<number | null>(null);
 
   // Deck Refs for imperative control
   const deckARef = useRef<DeckHandle>(null);
@@ -36,33 +39,115 @@ const App: React.FC = () => {
 
   // Calculate deck gains based on crossfader
   // Linear crossfade power curve
-  const deckAGain = crossfader <= 0 ? 1 : 1 - crossfader;
-  const deckBGain = crossfader >= 0 ? 1 : 1 + crossfader;
+  const deckAGain = crossfader <= 0 ? 1 : 1 - Math.abs(crossfader);
+  const deckBGain = crossfader >= 0 ? 1 : 1 - Math.abs(crossfader);
+
+  // Fix: Move handleSync declaration before handleTimeUpdate
+  const handleSync = useCallback((initiatingDeckId: 'A' | 'B') => {
+    const deckA = deckARef.current;
+    const deckB = deckBRef.current;
+
+    if (!deckA || !deckB) {
+      console.warn("Cannot sync: Both decks must be rendered.");
+      return;
+    }
+
+    const bpmA = deckA.getBpm();
+    const bpmB = deckB.getBpm();
+
+    if (bpmA === null || bpmB === null) {
+      console.warn("Cannot sync: BPM not detected for one or both tracks.");
+      return;
+    }
+
+    if (bpmA === bpmB) {
+      console.log("BPMs are already matched.");
+      // Optionally reset playback rates to 1 if already matched? Or just leave them.
+      return;
+    }
+
+    let slowerDeckRef: DeckHandle;
+    let fasterBPM: number;
+    let slowerBPM: number;
+    let slowerDeckId: DeckId;
+
+    if (bpmA < bpmB) {
+      slowerDeckRef = deckA;
+      slowerBPM = bpmA;
+      fasterBPM = bpmB;
+      slowerDeckId = 'A';
+    } else {
+      slowerDeckRef = deckB;
+      slowerBPM = bpmB;
+      fasterBPM = bpmA;
+      slowerDeckId = 'B';
+    }
+
+    const newPlaybackRate = fasterBPM / slowerBPM;
+
+    // Clamp playback rate to sensible limits (e.g., 0.5 to 1.5)
+    const clampedRate = Math.max(0.5, Math.min(1.5, newPlaybackRate));
+
+    slowerDeckRef.setPlaybackRate(clampedRate);
+    console.log(`Deck ${slowerDeckId} (BPM ${slowerBPM}) synced to ${fasterBPM} BPM. Playback rate set to ${clampedRate.toFixed(2)}.`);
+
+    // Note: Phase alignment is more complex and not implemented here.
+    // It would typically involve adjusting currentTime to align beats once BPMs are matched.
+
+  }, [deckARef, deckBRef]);
 
   // Automix Logic
-  const handleTimeUpdate = useCallback((deckId: 'A' | 'B', currentTime: number, duration: number) => {
-    if (!automixEnabled || !duration || duration === 0) return;
+  const handleTimeUpdate = useCallback(async (deckId: 'A' | 'B', currentTime: number, duration: number) => {
+    if (!automixEnabled || !duration || duration === 0 || playlist.length === 0) return;
 
     // Trigger automix when 10 seconds remain
     const timeLeft = duration - currentTime;
     
     // Check if we need to transition
     if (deckId === activeDeck && timeLeft < 10 && timeLeft > 9) {
-      // Start transition
+      const currentDeckIndex = deckId === 'A' ? currentPlaylistIndexA : currentPlaylistIndexB;
+      if (currentDeckIndex === null) {
+        console.warn(`Automix: No track loaded from playlist on ${deckId}.`);
+        return;
+      }
+
       const nextDeck = deckId === 'A' ? 'B' : 'A';
-      const nextDeckRef = deckId === 'A' ? deckBRef.current : deckARef.current;
+      const nextDeckRef = nextDeck === 'A' ? deckARef.current : deckBRef.current;
       
-      if (nextDeckRef && !nextDeckRef.isPlaying) {
-         nextDeckRef.play();
-         performAutomixTransition(nextDeck);
+      if (nextDeckRef) {
+         // Determine next track from playlist
+         const nextTrackIndex = (currentDeckIndex + 1) % playlist.length;
+         const nextTrack = playlist[nextTrackIndex];
+
+         if (nextTrack) {
+            console.log(`Automix: Loading next track '${nextTrack.title}' to Deck ${nextDeck}`);
+            await nextDeckRef.setFileAndPlay(nextTrack.file); // Load the file
+            // give a small delay for the track to load and be ready to play
+            await new Promise(resolve => setTimeout(resolve, 500)); 
+            nextDeckRef.play(); // Start playback of the next track
+
+            if (nextDeck === 'A') {
+              setCurrentPlaylistIndexA(nextTrackIndex);
+            } else {
+              setCurrentPlaylistIndexB(nextTrackIndex);
+            }
+
+            // Attempt to sync BPM if both tracks have detected BPMs
+            // Now handleSync doesn't take targetBPM, it figures it out
+            handleSync(nextDeck); 
+            
+            performAutomixTransition(nextDeck);
+         } else {
+            console.warn("Automix: No next track in playlist.");
+         }
       }
     }
-  }, [automixEnabled, activeDeck]);
+  }, [automixEnabled, activeDeck, playlist, currentPlaylistIndexA, currentPlaylistIndexB, crossfader, handleSync]);
 
   const performAutomixTransition = (targetDeck: 'A' | 'B') => {
-    const duration = 5000; // 5 seconds
+    const durationMs = 5000; // 5 seconds
     const steps = 100;
-    const intervalTime = duration / steps;
+    const intervalTime = durationMs / steps;
     const startValue = crossfader;
     const endValue = targetDeck === 'A' ? -1 : 1;
     const stepValue = (endValue - startValue) / steps;
@@ -81,16 +166,121 @@ const App: React.FC = () => {
       if (step >= steps) {
         clearInterval(interval);
         setActiveDeck(targetDeck);
+        // Ensure the inactive deck pauses after transition completes
+        const inactiveDeckRef = targetDeck === 'A' ? deckBRef.current : deckARef.current;
+        inactiveDeckRef?.pause();
       }
     }, intervalTime);
   };
 
   const handleTrackEnd = (deckId: 'A' | 'B') => {
-    if (automixEnabled && deckId === activeDeck) {
-       // Failsafe if timeupdate missed it, though simple cut here
-       // In a real app we might load next track from playlist
+    if (automixEnabled && deckId === activeDeck && playlist.length > 0) {
+       // Failsafe if timeupdate missed it, directly initiate next track load
+       const currentDeckIndex = deckId === 'A' ? currentPlaylistIndexA : currentPlaylistIndexB;
+       if (currentDeckIndex === null) return;
+
+       const nextDeck = deckId === 'A' ? 'B' : 'A';
+       const nextDeckRef = nextDeck === 'A' ? deckARef.current : deckBRef.current;
+
+       if (nextDeckRef) {
+          const nextTrackIndex = (currentDeckIndex + 1) % playlist.length;
+          const nextTrack = playlist[nextTrackIndex];
+
+          if (nextTrack) {
+             console.log(`Automix (TrackEnd): Loading next track '${nextTrack.title}' to Deck ${nextDeck}`);
+             nextDeckRef.setFileAndPlay(nextTrack.file);
+             // Ensure it plays quickly after loading
+             const playDelay = setTimeout(() => {
+               nextDeckRef.play();
+               if (nextDeck === 'A') {
+                 setCurrentPlaylistIndexA(nextTrackIndex);
+               } else {
+                 setCurrentPlaylistIndexB(nextTrackIndex);
+               }
+               clearTimeout(playDelay);
+             }, 500); // Small delay to allow file to be set
+             
+             // Attempt to sync BPM if both tracks have detected BPMs
+             // Now handleSync doesn't take targetBPM, it figures it out
+             handleSync(nextDeck);
+             
+             performAutomixTransition(nextDeck);
+          }
+       }
+    } else if (deckId === activeDeck) { // If automix not enabled or playlist empty, just pause
+      (deckId === 'A' ? deckARef.current : deckBRef.current)?.pause();
     }
   };
+
+  // Callbacks for Decks
+  const onDeckATrackLoaded = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
+    // This is called when a track finishes loading on Deck A
+    console.log(`Deck A loaded: ${title}, BPM: ${bpm}, Duration: ${duration}`);
+  }, []);
+
+  const onDeckBTrackLoaded = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
+    // This is called when a track finishes loading on Deck B
+    console.log(`Deck B loaded: ${title}, BPM: ${bpm}, Duration: ${duration}`);
+  }, []);
+
+  const onDeckAAddToPlaylist = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
+    addTrackToPlaylist(file, bpm, duration, title);
+  }, [playlist]); // Added playlist to dependency array
+
+  const onDeckBAddToPlaylist = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
+    addTrackToPlaylist(file, bpm, duration, title);
+  }, [playlist]); // Added playlist to dependency array
+
+  // Playlist management functions
+  const addTrackToPlaylist = (file: File, bpm: number | null, duration: number, title: string) => {
+    // Basic deduplication by file name
+    if (!playlist.some(item => item.file.name === file.name)) {
+      const newItem: PlaylistItem = {
+        id: crypto.randomUUID(), // Unique ID for each playlist item
+        file,
+        title,
+        duration,
+        bpm,
+      };
+      setPlaylist(prev => [...prev, newItem]);
+      console.log(`Added '${title}' to playlist.`);
+    } else {
+      console.log(`'${title}' is already in the playlist.`);
+    }
+  };
+
+  const loadPlaylistItemToDeck = async (deckId: 'A' | 'B', trackId: string, index: number) => {
+    const trackToLoad = playlist.find(item => item.id === trackId);
+    if (trackToLoad) {
+      const targetDeckRef = deckId === 'A' ? deckARef.current : deckBRef.current;
+      if (targetDeckRef) {
+        targetDeckRef.pause(); // Pause current track on deck
+        await targetDeckRef.setFileAndPlay(trackToLoad.file); // Load new track
+        // After loading, the deck's useEffect will re-initialize and call onTrackLoaded
+        // which will update its internal state including BPM.
+        
+        // Update current playlist index for the deck
+        if (deckId === 'A') {
+          setCurrentPlaylistIndexA(index);
+        } else {
+          setCurrentPlaylistIndexB(index);
+        }
+        console.log(`Loaded '${trackToLoad.title}' to Deck ${deckId}`);
+      }
+    }
+  };
+
+  const removeTrackFromPlaylist = (trackId: string) => {
+    setPlaylist(prev => prev.filter(item => item.id !== trackId));
+    // Also reset currentPlaylistIndex if the removed track was loaded
+    if (currentPlaylistIndexA !== null && playlist[currentPlaylistIndexA]?.id === trackId) {
+      setCurrentPlaylistIndexA(null);
+    }
+    if (currentPlaylistIndexB !== null && playlist[currentPlaylistIndexB]?.id === trackId) {
+      setCurrentPlaylistIndexB(null);
+    }
+  };
+
 
   if (!isStarted) {
     return (
@@ -113,6 +303,12 @@ const App: React.FC = () => {
       </div>
     );
   }
+
+  const formatTime = (time: number) => {
+    const min = Math.floor(time / 60);
+    const sec = Math.floor(time % 60);
+    return `${min}:${sec.toString().padStart(2, '0')}`;
+  };
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-white font-sans">
@@ -168,6 +364,10 @@ const App: React.FC = () => {
              onTrackEnd={() => handleTrackEnd('A')}
              onTimeUpdate={(c, d) => handleTimeUpdate('A', c, d)}
              color="#06b6d4"
+             onSync={() => handleSync('A')} // Updated
+             onTrackLoaded={onDeckATrackLoaded}
+             onAddToPlaylist={onDeckAAddToPlaylist}
+             initialFile={null} // Controlled by loadPlaylistItemToDeck
            />
         </div>
 
@@ -184,13 +384,13 @@ const App: React.FC = () => {
               <div className="w-4 h-full bg-zinc-950 rounded border border-zinc-800 relative overflow-hidden">
                 <div 
                    className="absolute bottom-0 w-full bg-cyan-500 transition-all duration-75" 
-                   style={{ height: `${(deckAGain * (deckARef.current?.isPlaying ? 0.8 : 0)) * 100}%`, opacity: 0.6 }}
+                   style={{ height: `${(deckARef.current?.isPlaying ? deckARef.current?.getCurrentFile() ? 0.8 : 0 : 0) * deckAGain * 100}%`, opacity: 0.6 }}
                 ></div>
               </div>
               <div className="w-4 h-full bg-zinc-950 rounded border border-zinc-800 relative overflow-hidden">
                 <div 
                    className="absolute bottom-0 w-full bg-rose-500 transition-all duration-75"
-                   style={{ height: `${(deckBGain * (deckBRef.current?.isPlaying ? 0.8 : 0)) * 100}%`, opacity: 0.6 }}
+                   style={{ height: `${(deckBRef.current?.isPlaying ? deckBRef.current?.getCurrentFile() ? 0.8 : 0 : 0) * deckBGain * 100}%`, opacity: 0.6 }}
                 ></div>
               </div>
            </div>
@@ -242,19 +442,60 @@ const App: React.FC = () => {
              onTrackEnd={() => handleTrackEnd('B')}
              onTimeUpdate={(c, d) => handleTimeUpdate('B', c, d)}
              color="#f43f5e"
+             onSync={() => handleSync('B')} // Updated
+             onTrackLoaded={onDeckBTrackLoaded}
+             onAddToPlaylist={onDeckBAddToPlaylist}
+             initialFile={null} // Controlled by loadPlaylistItemToDeck
            />
         </div>
 
       </main>
 
-      {/* Library / Footer */}
-      <footer className="h-48 bg-zinc-900 border-t border-zinc-800 p-4 shrink-0 overflow-hidden">
-         <div className="flex items-center gap-2 mb-2 text-zinc-500 text-xs font-bold uppercase tracking-wider">
-            <LayoutDashboard size={14} /> Library
+      {/* Library / Footer (Playlist) */}
+      <footer className="h-48 bg-zinc-900 border-t border-zinc-800 p-4 shrink-0 overflow-y-auto scrollbar-hide">
+         <div className="flex items-center gap-2 mb-3 text-zinc-500 text-xs font-bold uppercase tracking-wider">
+            <LayoutDashboard size={14} /> Playlist ({playlist.length} Tracks)
          </div>
-         <div className="w-full h-full bg-zinc-950 rounded border border-zinc-800 p-4 flex items-center justify-center text-zinc-600 border-dashed">
-            <span className="text-sm">Drag and drop audio files directly onto the Decks to load them.</span>
-         </div>
+         {playlist.length === 0 ? (
+           <div className="w-full h-full bg-zinc-950 rounded border border-zinc-800 p-4 flex items-center justify-center text-zinc-600 border-dashed">
+              <span className="text-sm">Add tracks to your playlist using the "ADD" button on each deck.</span>
+           </div>
+         ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {playlist.map((item, index) => (
+                <div key={item.id} className={`bg-zinc-800 rounded-lg p-3 border ${index === currentPlaylistIndexA ? 'border-deckA shadow-glow-a' : index === currentPlaylistIndexB ? 'border-deckB shadow-glow-b' : 'border-zinc-700'} flex flex-col justify-between`}>
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="font-bold text-sm text-white truncate max-w-[calc(100%-70px)]">{item.title}</span>
+                    <button 
+                      onClick={() => removeTrackFromPlaylist(item.id)} 
+                      className="text-zinc-500 hover:text-red-400 text-xs"
+                      title="Remove from playlist"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                  <div className="flex justify-between items-center text-xs font-mono text-zinc-400 mb-3">
+                    <span>{item.bpm ? `${item.bpm} BPM` : 'N/A BPM'}</span>
+                    <span>{formatTime(item.duration)}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button 
+                      onClick={() => loadPlaylistItemToDeck('A', item.id, index)} 
+                      className="flex-1 bg-cyan-600/30 hover:bg-cyan-600/50 text-deckA px-2 py-1 rounded text-xs font-bold transition-colors flex items-center justify-center gap-1"
+                    >
+                      <Play size={12} fill="currentColor"/> DECK A
+                    </button>
+                    <button 
+                      onClick={() => loadPlaylistItemToDeck('B', item.id, index)} 
+                      className="flex-1 bg-rose-600/30 hover:bg-rose-600/50 text-deckB px-2 py-1 rounded text-xs font-bold transition-colors flex items-center justify-center gap-1"
+                    >
+                      <Play size={12} fill="currentColor"/> DECK B
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+         )}
       </footer>
     </div>
   );
