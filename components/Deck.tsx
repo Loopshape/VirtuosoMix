@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
-import { Play, Pause, Upload, RotateCcw, Loader, Disc, ListPlus, FastForward, Rewind, X } from 'lucide-react';
+import { Play, Pause, Upload, RotateCcw, Loader, Disc, ListPlus, FastForward, Rewind, X, Repeat } from 'lucide-react';
 import ControlKnob from './ControlKnob';
 import Visualizer from './Visualizer';
 import Waveform from './Waveform';
@@ -58,6 +58,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   const [volume, setVolume] = useState(1); 
   const [bpm, setBpm] = useState<number | null>(null);
   const [isBpmDetecting, setIsBpmDetecting] = useState(false);
+  const [syncFlash, setSyncFlash] = useState(false);
   
   // EQ State
   const [eqHigh, setEqHigh] = useState(0);
@@ -66,6 +67,12 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
   // Hot Cues
   const [hotCues, setHotCues] = useState<(number | null)[]>([null, null, null, null]);
+
+  // Loops
+  const [loopActive, setLoopActive] = useState(false);
+  const [loopIn, setLoopIn] = useState<number | null>(null);
+  const [loopOut, setLoopOut] = useState<number | null>(null);
+  const [activeLoopSize, setActiveLoopSize] = useState<number | null>(null);
 
   // Audio Refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -104,6 +111,9 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       setDuration(0);
       setBpm(null);
       setHotCues([null, null, null, null]);
+      setLoopActive(false);
+      setLoopIn(null);
+      setLoopOut(null);
     },
     getCurrentFile: () => file,
   }));
@@ -183,8 +193,35 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       setDuration(0);
       setBpm(null);
       setHotCues([null, null, null, null]);
+      setLoopActive(false);
+      setLoopIn(null);
+      setLoopOut(null);
     }
   }, [initialFile, file]);
+
+  // Loop Check Logic - High frequency check
+  useEffect(() => {
+    if (!loopActive || loopIn === null || loopOut === null || !isPlaying) return;
+
+    let animationFrameId: number;
+
+    const checkLoop = () => {
+      if (audioRef.current) {
+        // If we passed the loop out point, seek back to loop in
+        if (audioRef.current.currentTime >= loopOut) {
+           audioRef.current.currentTime = loopIn;
+        }
+      }
+      animationFrameId = requestAnimationFrame(checkLoop);
+    };
+
+    animationFrameId = requestAnimationFrame(checkLoop);
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+    };
+  }, [loopActive, loopIn, loopOut, isPlaying]);
+
 
   // Audio Init
   useEffect(() => {
@@ -381,12 +418,49 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     setHotCues(newCues);
   };
 
+  // Loop Logic
+  const toggleLoop = (beats: number) => {
+    if (!bpm || !audioRef.current) return;
+    
+    // If clicking same active loop button, toggle off
+    if (loopActive && activeLoopSize === beats) {
+        setLoopActive(false);
+        setLoopIn(null);
+        setLoopOut(null);
+        setActiveLoopSize(null);
+        return;
+    }
+
+    const secondsPerBeat = 60 / bpm;
+    const loopDuration = secondsPerBeat * beats;
+    const start = audioRef.current.currentTime;
+    
+    // Ideally snap to grid, but for now just use current time
+    setLoopIn(start);
+    setLoopOut(start + loopDuration);
+    setLoopActive(true);
+    setActiveLoopSize(beats);
+  };
+
+  const exitLoop = () => {
+    setLoopActive(false);
+    setLoopIn(null);
+    setLoopOut(null);
+    setActiveLoopSize(null);
+  };
+
   // Pitch Bend Logic
   const startPitchBend = (direction: 'up' | 'down') => {
     setPlaybackRateOffset(direction === 'up' ? 0.04 : -0.04); // 4% bend
   };
   const stopPitchBend = () => {
     setPlaybackRateOffset(0);
+  };
+
+  const triggerSync = () => {
+      onSync();
+      setSyncFlash(true);
+      setTimeout(() => setSyncFlash(false), 500);
   };
 
   const formatDb = (val: number) => `${val > 0 ? '+' : ''}${Math.round(val)} dB`;
@@ -401,13 +475,13 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
              <div className="absolute top-2 left-2 text-xs font-mono text-white/50 bg-black/50 px-2 py-1 rounded-br-lg">
                 {file ? `${file.name.replace(/\.[^/.]+$/, "").substring(0, 30)}${file.name.length > 30 ? '...' : ''}` : 'NO TRACK LOADED'}
             </div>
-             <div className="absolute top-2 right-2 flex items-center gap-2 bg-black/50 px-2 py-1 rounded-bl-lg">
+             <div className={`absolute top-2 right-2 flex items-center gap-2 bg-black/50 px-2 py-1 rounded-bl-lg transition-all duration-150 ${syncFlash ? 'bg-white text-black' : ''}`}>
                 {isBpmDetecting ? (
                     <Loader size={12} className="text-zinc-400 animate-spin" />
                 ) : (
-                    <Disc size={12} className="text-zinc-400" />
+                    <Disc size={12} className={`${syncFlash ? 'text-black' : 'text-zinc-400'}`} />
                 )}
-                <span className="font-mono text-sm font-bold tracking-widest" style={{ color: color }}>
+                <span className={`font-mono text-sm font-bold tracking-widest ${syncFlash ? 'text-black' : ''}`} style={{ color: syncFlash ? 'black' : color }}>
                     {isBpmDetecting ? 'DETECTING...' : (bpm ? `${bpm} BPM` : 'N/A BPM')}
                 </span>
              </div>
@@ -415,7 +489,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
         {/* Waveform */}
         <div className="h-16 border-t border-zinc-900">
-           <Waveform buffer={audioBuffer} currentTime={currentTime} duration={duration} color={color} />
+           <Waveform buffer={audioBuffer} currentTime={currentTime} duration={duration} color={color} hotCues={hotCues} />
         </div>
 
         {/* Seek Bar (Small line below waveform) */}
@@ -449,13 +523,23 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
            {/* Jog / Platter */}
            <div className="relative group">
               <div 
-                className={`w-36 h-36 rounded-full border-4 border-zinc-800 flex items-center justify-center bg-zinc-900 shadow-inner overflow-hidden ${isPlaying ? 'animate-spin-slow' : ''}`}
-                style={{ borderColor: isPlaying ? color : '#27272a' }}
+                className={`w-36 h-36 rounded-full border-4 border-zinc-800 flex items-center justify-center bg-zinc-900 shadow-inner overflow-hidden transition-all duration-100 ${isPlaying ? 'animate-spin-slow' : ''}`}
+                style={{ 
+                    borderColor: playbackRateOffset !== 0 ? (playbackRateOffset > 0 ? '#10b981' : '#f59e0b') : (isPlaying ? color : '#27272a'),
+                    boxShadow: playbackRateOffset !== 0 ? `0 0 20px ${playbackRateOffset > 0 ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.4)'}` : 'none'
+                }}
               >
                  <div className="w-32 h-32 rounded-full border border-zinc-700 bg-[conic-gradient(var(--tw-gradient-stops))] from-zinc-800 via-zinc-900 to-zinc-800 opacity-80"></div>
                  <div className="absolute w-full h-1 bg-white/20"></div>
                  <div className="absolute h-full w-1 bg-white/20"></div>
               </div>
+              {playbackRateOffset !== 0 && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                    <span className="font-bold text-xl text-white drop-shadow-md">
+                        {playbackRateOffset > 0 ? '+' : '-'}
+                    </span>
+                </div>
+              )}
            </div>
 
            {/* Pitch Slider with Bend Buttons */}
@@ -513,25 +597,56 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
            </div>
         </div>
 
-        {/* Hot Cues */}
-        <div className="grid grid-cols-4 gap-2">
-            {hotCues.map((cue, idx) => (
-                <button
-                    key={idx}
-                    onClick={() => handleHotCueClick(idx)}
-                    className={`relative h-10 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-xs font-bold ${cue !== null ? 'bg-cyan-900/50 border-cyan-800 text-cyan-200 shadow-[0_0_10px_rgba(6,182,212,0.2)]' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
+        {/* Performance Pad (Cues & Loops) */}
+        <div className="flex gap-2 h-10">
+            {/* Hot Cues 1-4 */}
+            <div className="flex-1 grid grid-cols-4 gap-1">
+                {hotCues.map((cue, idx) => (
+                    <button
+                        key={idx}
+                        onClick={() => handleHotCueClick(idx)}
+                        className={`relative rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-[10px] font-bold ${cue !== null ? 'bg-cyan-900/50 border-cyan-800 text-cyan-200 shadow-[0_0_10px_rgba(6,182,212,0.2)]' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
+                    >
+                        {idx + 1}
+                        {cue !== null && (
+                            <div 
+                            onClick={(e) => handleClearCue(e, idx)}
+                            className="absolute top-0.5 right-0.5 w-2 h-2 bg-black/50 rounded-full flex items-center justify-center hover:bg-red-500/80 cursor-pointer"
+                            >
+                                <X size={6} />
+                            </div>
+                        )}
+                    </button>
+                ))}
+            </div>
+            
+            {/* Loops */}
+            <div className="flex-1 flex gap-1">
+                <button 
+                    onClick={() => toggleLoop(4)}
+                    className={`flex-1 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-[10px] font-bold ${activeLoopSize === 4 ? 'bg-indigo-600 border-indigo-800 text-white' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
                 >
-                    {idx + 1}
-                    {cue !== null && (
-                        <div 
-                           onClick={(e) => handleClearCue(e, idx)}
-                           className="absolute top-0.5 right-0.5 w-3 h-3 bg-black/50 rounded-full flex items-center justify-center hover:bg-red-500/80 cursor-pointer"
-                        >
-                            <X size={8} />
-                        </div>
-                    )}
+                    4
                 </button>
-            ))}
+                <button 
+                    onClick={() => toggleLoop(8)}
+                    className={`flex-1 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-[10px] font-bold ${activeLoopSize === 8 ? 'bg-indigo-600 border-indigo-800 text-white' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
+                >
+                    8
+                </button>
+                <button 
+                    onClick={() => toggleLoop(16)}
+                    className={`flex-1 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-[10px] font-bold ${activeLoopSize === 16 ? 'bg-indigo-600 border-indigo-800 text-white' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
+                >
+                    16
+                </button>
+                <button 
+                    onClick={exitLoop}
+                    className={`flex-1 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-[10px] font-bold ${loopActive ? 'bg-red-900/50 border-red-800 text-red-200 animate-pulse' : 'bg-zinc-800 border-zinc-900 text-zinc-500'}`}
+                >
+                    EXIT
+                </button>
+            </div>
         </div>
 
         {/* Playback Controls */}
@@ -567,7 +682,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
            </div>
            
            <button 
-              onClick={() => onSync()}
+              onClick={triggerSync}
               className="col-span-4 bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-2 rounded shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center mt-2"
               disabled={isBpmDetecting || bpm === null || !file}
            >

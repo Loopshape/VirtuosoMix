@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc, Play, Activity } from 'lucide-react';
+import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc, Play, Activity, Square, Pause } from 'lucide-react';
 import Deck, { DeckHandle } from './components/Deck';
 import { AudioEngine, PlaylistItem, DeckId, CrossfaderCurve } from './types';
 
@@ -14,6 +14,10 @@ const App: React.FC = () => {
   const [playlist, setPlaylist] = useState<PlaylistItem[]>([]);
   const [currentPlaylistIndexA, setCurrentPlaylistIndexA] = useState<number | null>(null);
   const [currentPlaylistIndexB, setCurrentPlaylistIndexB] = useState<number | null>(null);
+  
+  // Preview functionality state
+  const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Deck Refs for imperative control
   const deckARef = useRef<DeckHandle>(null);
@@ -271,6 +275,31 @@ const App: React.FC = () => {
     if (currentPlaylistIndexB !== null && playlist[currentPlaylistIndexB]?.id === trackId) {
       setCurrentPlaylistIndexB(null);
     }
+    // Stop preview if removing currently previewing track
+    if (previewTrackId === trackId) {
+       previewAudioRef.current?.pause();
+       setPreviewTrackId(null);
+    }
+  };
+  
+  const togglePreview = (track: PlaylistItem) => {
+    if (previewTrackId === track.id) {
+       // Stop
+       previewAudioRef.current?.pause();
+       setPreviewTrackId(null);
+    } else {
+       // Play
+       if (previewAudioRef.current) {
+          previewAudioRef.current.pause();
+       }
+       const audio = new Audio(URL.createObjectURL(track.file));
+       // Use master volume for preview as well roughly, or full volume
+       audio.volume = masterVolume;
+       audio.onended = () => setPreviewTrackId(null);
+       audio.play();
+       previewAudioRef.current = audio;
+       setPreviewTrackId(track.id);
+    }
   };
 
 
@@ -465,9 +494,24 @@ const App: React.FC = () => {
          ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
               {playlist.map((item, index) => (
-                <div key={item.id} className={`bg-zinc-800 rounded-lg p-3 border ${index === currentPlaylistIndexA ? 'border-deckA shadow-glow-a' : index === currentPlaylistIndexB ? 'border-deckB shadow-glow-b' : 'border-zinc-700'} flex flex-col justify-between`}>
-                  <div className="flex justify-between items-center mb-2">
-                    <span className="font-bold text-sm text-white truncate max-w-[calc(100%-70px)]">{item.title}</span>
+                <div key={item.id} className={`bg-zinc-800 rounded-lg p-3 border ${index === currentPlaylistIndexA ? 'border-deckA shadow-glow-a' : index === currentPlaylistIndexB ? 'border-deckB shadow-glow-b' : 'border-zinc-700'} flex flex-col justify-between relative overflow-hidden`}>
+                   
+                   {/* Preview Overlay when active */}
+                   {previewTrackId === item.id && (
+                       <div className="absolute inset-0 bg-indigo-900/40 pointer-events-none z-0"></div>
+                   )}
+
+                  <div className="flex justify-between items-center mb-2 z-10 relative">
+                    <div className="flex items-center gap-2 overflow-hidden">
+                        <button 
+                            onClick={() => togglePreview(item)}
+                            className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${previewTrackId === item.id ? 'bg-indigo-500 text-white' : 'bg-zinc-700 text-zinc-400 hover:bg-zinc-600'}`}
+                            title="Preview track"
+                        >
+                            {previewTrackId === item.id ? <Square size={10} fill="currentColor" /> : <Play size={10} fill="currentColor" />}
+                        </button>
+                        <span className="font-bold text-sm text-white truncate">{item.title}</span>
+                    </div>
                     <button 
                       onClick={() => removeTrackFromPlaylist(item.id)} 
                       className="text-zinc-500 hover:text-red-400 text-xs"
@@ -476,11 +520,11 @@ const App: React.FC = () => {
                       &times;
                     </button>
                   </div>
-                  <div className="flex justify-between items-center text-xs font-mono text-zinc-400 mb-3">
+                  <div className="flex justify-between items-center text-xs font-mono text-zinc-400 mb-3 z-10 relative">
                     <span>{item.bpm ? `${item.bpm} BPM` : 'N/A BPM'}</span>
                     <span>{formatTime(item.duration)}</span>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 z-10 relative">
                     <button 
                       onClick={() => loadPlaylistItemToDeck('A', item.id, index)} 
                       className="flex-1 bg-cyan-600/30 hover:bg-cyan-600/50 text-deckA px-2 py-1 rounded text-xs font-bold transition-colors flex items-center justify-center gap-1"

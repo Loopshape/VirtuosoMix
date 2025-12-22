@@ -5,9 +5,10 @@ interface WaveformProps {
   currentTime: number;
   duration: number;
   color: string;
+  hotCues: (number | null)[];
 }
 
-const Waveform: React.FC<WaveformProps> = ({ buffer, currentTime, duration, color }) => {
+const Waveform: React.FC<WaveformProps> = ({ buffer, currentTime, duration, color, hotCues }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   // Generate peaks once when buffer changes
@@ -50,6 +51,7 @@ const Waveform: React.FC<WaveformProps> = ({ buffer, currentTime, duration, colo
     const progress = duration > 0 ? currentTime / duration : 0;
     const progressIndex = Math.floor(progress * peaks.length);
 
+    // Draw Bars
     peaks.forEach((peak, index) => {
       const x = index * barWidth;
       const barHeight = peak * height;
@@ -70,7 +72,35 @@ const Waveform: React.FC<WaveformProps> = ({ buffer, currentTime, duration, colo
     ctx.lineTo(playheadX, height);
     ctx.stroke();
 
-  }, [peaks, currentTime, duration, color]);
+    // Draw Hot Cues
+    hotCues.forEach((cueTime, index) => {
+        if (cueTime !== null && duration > 0) {
+            const cx = (cueTime / duration) * width;
+            
+            // Line
+            ctx.beginPath();
+            ctx.strokeStyle = index === 0 ? '#ef4444' : index === 1 ? '#eab308' : index === 2 ? '#22c55e' : '#3b82f6';
+            ctx.lineWidth = 1;
+            ctx.moveTo(cx, 0);
+            ctx.lineTo(cx, height);
+            ctx.stroke();
+
+            // Marker head
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.beginPath();
+            ctx.moveTo(cx - 3, 0);
+            ctx.lineTo(cx + 3, 0);
+            ctx.lineTo(cx, 6);
+            ctx.fill();
+
+            // Number
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '8px monospace';
+            ctx.fillText((index + 1).toString(), cx - 2, height - 2);
+        }
+    });
+
+  }, [peaks, currentTime, duration, color, hotCues]);
 
   if (!buffer) {
      return (
