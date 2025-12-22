@@ -494,7 +494,16 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
         {/* Waveform */}
         <div className="h-16 border-t border-zinc-900">
-           <Waveform buffer={audioBuffer} currentTime={currentTime} duration={duration} color={color} hotCues={hotCues} />
+           <Waveform 
+              buffer={audioBuffer} 
+              currentTime={currentTime} 
+              duration={duration} 
+              color={color} 
+              hotCues={hotCues} 
+              loopIn={loopIn}
+              loopOut={loopOut}
+              bpm={bpm}
+           />
         </div>
 
         {/* Seek Bar (Small line below waveform) */}
