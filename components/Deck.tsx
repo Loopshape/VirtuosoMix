@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
-import { Play, Pause, Upload, RotateCcw, Loader, Disc, ListPlus, FastForward, Rewind, X, Repeat } from 'lucide-react';
+import { Play, Pause, Upload, RotateCcw, Loader, Disc, ListPlus, FastForward, Rewind, X, Repeat, Grid3X3 } from 'lucide-react';
 import ControlKnob from './ControlKnob';
 import Visualizer from './Visualizer';
 import Waveform from './Waveform';
@@ -59,6 +59,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   const [bpm, setBpm] = useState<number | null>(null);
   const [isBpmDetecting, setIsBpmDetecting] = useState(false);
   const [syncFlash, setSyncFlash] = useState(false);
+  const [showGrid, setShowGrid] = useState(false);
   
   // EQ State
   const [eqHigh, setEqHigh] = useState(0);
@@ -85,7 +86,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   // UseImperativeHandle
   useImperativeHandle(ref, () => ({
     play: () => {
-      if (audioRef.current) {
+      if (audioRef.current && audioRef.current.src) {
         audioRef.current.play().catch(console.error);
         setIsPlaying(true);
       }
@@ -226,92 +227,116 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   // Audio Init
   useEffect(() => {
     if (!file || !audioContext || !masterGainNode) return;
+    
+    let objectUrl: string | null = null;
+    let isCancelled = false;
 
     const loadAudioAndDetectBPM = async () => {
+      // Clean up previous if any (though useEffect cleanup handles this mostly)
       if (audioRef.current) {
         audioRef.current.pause();
-        audioRef.current.src = '';
       }
-      if (sourceNodeRef.current) sourceNodeRef.current.disconnect();
-      if (filtersRef.current) {
-        filtersRef.current.low.disconnect();
-        filtersRef.current.mid.disconnect();
-        filtersRef.current.high.disconnect();
-      }
-      if (gainNodeRef.current) gainNodeRef.current.disconnect();
-      if (analyserRef.current) analyserRef.current.disconnect();
 
       const audio = new Audio();
       audio.crossOrigin = "anonymous";
-      audioRef.current = audio;
+      
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        if (isCancelled) return;
 
-      const arrayBuffer = await file.arrayBuffer();
-      const decodedBuffer = await audioContext.decodeAudioData(arrayBuffer);
-      setAudioBuffer(decodedBuffer); // Store for waveform
+        const decodedBuffer = await audioContext.decodeAudioData(arrayBuffer);
+        if (isCancelled) return;
+        
+        setAudioBuffer(decodedBuffer); // Store for waveform
+        
+        // Detect BPM
+        const detectedBpm = await detectBPM(decodedBuffer);
+        if (isCancelled) return;
+        setBpm(detectedBpm);
 
-      audio.src = URL.createObjectURL(new Blob([arrayBuffer], { type: file.type }));
+        objectUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: file.type }));
+        audio.src = objectUrl;
 
-      const detectedBpm = await detectBPM(decodedBuffer);
-      setBpm(detectedBpm);
+        const source = audioContext.createMediaElementSource(audio);
+        const low = audioContext.createBiquadFilter();
+        const mid = audioContext.createBiquadFilter();
+        const high = audioContext.createBiquadFilter();
+        const gain = audioContext.createGain();
+        const analyser = audioContext.createAnalyser();
 
-      const source = audioContext.createMediaElementSource(audio);
-      const low = audioContext.createBiquadFilter();
-      const mid = audioContext.createBiquadFilter();
-      const high = audioContext.createBiquadFilter();
-      const gain = audioContext.createGain();
-      const analyser = audioContext.createAnalyser();
+        low.type = 'lowshelf';
+        low.frequency.value = 320;
+        mid.type = 'peaking';
+        mid.frequency.value = 1000;
+        mid.Q.value = 0.5;
+        high.type = 'highshelf';
+        high.frequency.value = 3200;
 
-      low.type = 'lowshelf';
-      low.frequency.value = 320;
-      mid.type = 'peaking';
-      mid.frequency.value = 1000;
-      mid.Q.value = 0.5;
-      high.type = 'highshelf';
-      high.frequency.value = 3200;
+        gain.gain.value = volume * crossfaderGain;
 
-      gain.gain.value = volume * crossfaderGain;
+        source.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+        high.connect(gain);
+        gain.connect(analyser);
+        analyser.connect(masterGainNode);
 
-      source.connect(low);
-      low.connect(mid);
-      mid.connect(high);
-      high.connect(gain);
-      gain.connect(analyser);
-      analyser.connect(masterGainNode);
+        // Assign refs now that setup is complete
+        audioRef.current = audio;
+        sourceNodeRef.current = source;
+        filtersRef.current = { low, mid, high };
+        gainNodeRef.current = gain;
+        analyserRef.current = analyser;
 
-      sourceNodeRef.current = source;
-      filtersRef.current = { low, mid, high };
-      gainNodeRef.current = gain;
-      analyserRef.current = analyser;
-
-      audio.addEventListener('loadedmetadata', () => {
-        setDuration(audio.duration);
-        onTrackLoaded(file, detectedBpm, audio.duration, file.name.replace(/\.[^/.]+$/, ""));
-      });
-      audio.addEventListener('timeupdate', () => {
-        setCurrentTime(audio.currentTime);
-        onTimeUpdate(audio.currentTime, audio.duration);
-      });
-      audio.addEventListener('ended', () => {
-        setIsPlaying(false);
-        onTrackEnd();
-      });
+        audio.addEventListener('loadedmetadata', () => {
+          if (isCancelled) return;
+          setDuration(audio.duration);
+          onTrackLoaded(file, detectedBpm, audio.duration, file.name.replace(/\.[^/.]+$/, ""));
+        });
+        audio.addEventListener('timeupdate', () => {
+           if (isCancelled) return;
+          setCurrentTime(audio.currentTime);
+          onTimeUpdate(audio.currentTime, audio.duration);
+        });
+        audio.addEventListener('ended', () => {
+           if (isCancelled) return;
+          setIsPlaying(false);
+          onTrackEnd();
+        });
+      } catch (err) {
+        console.error("Error loading audio:", err);
+      }
     };
 
     loadAudioAndDetectBPM().catch(console.error);
 
     return () => {
+      isCancelled = true;
       if (audioRef.current) {
         audioRef.current.pause();
-        audioRef.current.src = '';
+        // Do NOT set src = '' to avoid "The element has no supported sources" error.
+        // Just let it be garbage collected.
       }
-      if (sourceNodeRef.current) sourceNodeRef.current.disconnect();
+      if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+      }
+      
+      if (sourceNodeRef.current) {
+        try { sourceNodeRef.current.disconnect(); } catch(e) {}
+      }
       if (filtersRef.current) {
-        filtersRef.current.low.disconnect();
-        filtersRef.current.mid.disconnect();
-        filtersRef.current.high.disconnect();
+        try {
+            filtersRef.current.low.disconnect();
+            filtersRef.current.mid.disconnect();
+            filtersRef.current.high.disconnect();
+        } catch(e) {}
       }
-      if (gainNodeRef.current) gainNodeRef.current.disconnect();
-      if (analyserRef.current) analyserRef.current.disconnect();
+      if (gainNodeRef.current) {
+        try { gainNodeRef.current.disconnect(); } catch(e) {}
+      }
+      if (analyserRef.current) {
+        try { analyserRef.current.disconnect(); } catch(e) {}
+      }
       setBpm(null); 
     };
   }, [file, audioContext, masterGainNode]);
@@ -349,7 +374,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   };
 
   const togglePlay = () => {
-    if (!audioRef.current) return;
+    if (!audioRef.current || !audioRef.current.src) return;
     if (isPlaying) {
       audioRef.current.pause();
       setIsPlaying(false);
@@ -357,16 +382,16 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       if (audioContext?.state === 'suspended') {
         audioContext.resume();
       }
-      audioRef.current.play();
+      audioRef.current.play().catch(e => console.error("Play failed:", e));
       setIsPlaying(true);
     }
   };
 
   const handleCue = (idx: number) => {
-    if (audioRef.current) {
+    if (audioRef.current && audioRef.current.src) {
         audioRef.current.currentTime = 0; 
         if(!isPlaying) {
-           audioRef.current.play().then(() => setTimeout(() => audioRef.current?.pause(), 300));
+           audioRef.current.play().then(() => setTimeout(() => audioRef.current?.pause(), 300)).catch(console.error);
         }
     }
   };
@@ -393,14 +418,14 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
   // Hot Cues Logic
   const handleHotCueClick = (index: number) => {
-    if (!audioRef.current) return;
+    if (!audioRef.current || !audioRef.current.src) return;
     
     if (hotCues[index] !== null) {
       // Jump to cue
       audioRef.current.currentTime = hotCues[index]!;
       // Optional: Play on jump?
       if (!isPlaying) {
-         audioRef.current.play();
+         audioRef.current.play().catch(console.error);
          setIsPlaying(true);
       }
     } else {
@@ -415,6 +440,13 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     e.stopPropagation();
     const newCues = [...hotCues];
     newCues[index] = null;
+    setHotCues(newCues);
+  };
+
+  // Callback from Waveform
+  const handleCueUpdate = (index: number, time: number) => {
+    const newCues = [...hotCues];
+    newCues[index] = time;
     setHotCues(newCues);
   };
 
@@ -447,6 +479,18 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     setLoopIn(null);
     setLoopOut(null);
     setActiveLoopSize(null);
+  };
+
+  // Callback from Waveform
+  const handleLoopUpdate = (inPoint: number | null, outPoint: number | null) => {
+     setLoopIn(inPoint);
+     setLoopOut(outPoint);
+     if (inPoint !== null && outPoint !== null) {
+         setLoopActive(true);
+         setActiveLoopSize(null); // Custom size
+     } else {
+         setLoopActive(false);
+     }
   };
 
   const clearAllPerformance = () => {
@@ -493,7 +537,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
         </div>
 
         {/* Waveform */}
-        <div className="h-16 border-t border-zinc-900">
+        <div className="h-20 border-t border-zinc-900">
            <Waveform 
               buffer={audioBuffer} 
               currentTime={currentTime} 
@@ -503,19 +547,13 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
               loopIn={loopIn}
               loopOut={loopOut}
               bpm={bpm}
+              showGrid={showGrid}
+              onLoopChange={handleLoopUpdate}
+              onCueChange={handleCueUpdate}
            />
         </div>
 
-        {/* Seek Bar (Small line below waveform) */}
-        <div className="relative h-2 bg-zinc-800 cursor-pointer group" onClick={handleSeek}>
-             <div 
-              className="h-full transition-all duration-75 ease-out" 
-              style={{ 
-                width: `${(currentTime / duration) * 100 || 0}%`,
-                backgroundColor: color,
-              }}
-            ></div>
-        </div>
+        {/* Seek Bar (Legacy bar below waveform - kept for quick jump across whole track) */}
         <div className="flex justify-between text-[10px] font-mono font-bold text-zinc-400 px-2 py-1 bg-zinc-950">
             <span>{formatTime(currentTime)}</span>
             <span>{formatTime(duration)}</span>
@@ -706,14 +744,24 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
              </button>
            </div>
            
-           <button 
-              onClick={triggerSync}
-              className="col-span-4 bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-2 rounded shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center mt-2"
-              disabled={isBpmDetecting || bpm === null || !file}
-           >
-             <RotateCcw size={16} className={`transition-colors ${bpm !== null ? 'text-green-400' : 'text-zinc-400'}`} />
-             <span className="ml-2 text-xs font-bold text-zinc-400">SYNC</span>
-           </button>
+           <div className="col-span-4 flex gap-2 mt-2">
+             <button 
+                onClick={triggerSync}
+                className="flex-[2] bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-2 rounded shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center"
+                disabled={isBpmDetecting || bpm === null || !file}
+             >
+               <RotateCcw size={16} className={`transition-colors ${bpm !== null ? 'text-green-400' : 'text-zinc-400'}`} />
+               <span className="ml-2 text-xs font-bold text-zinc-400">SYNC</span>
+             </button>
+             <button 
+                onClick={() => setShowGrid(!showGrid)}
+                className={`flex-1 bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-2 rounded shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center ${showGrid ? 'text-indigo-400' : 'text-zinc-400'}`}
+                title="Toggle Beat Grid"
+                disabled={bpm === null}
+             >
+               <Grid3X3 size={16} />
+             </button>
+           </div>
         </div>
       </div>
     </div>
