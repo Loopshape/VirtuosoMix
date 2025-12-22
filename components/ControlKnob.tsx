@@ -9,6 +9,7 @@ interface ControlKnobProps {
   color?: string;
   size?: number;
   defaultValue?: number;
+  formatValue?: (val: number) => string;
 }
 
 const ControlKnob: React.FC<ControlKnobProps> = ({
@@ -19,7 +20,8 @@ const ControlKnob: React.FC<ControlKnobProps> = ({
   onChange,
   color = '#a1a1aa',
   size = 64,
-  defaultValue = 0
+  defaultValue = 0,
+  formatValue
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const startY = useRef<number>(0);
@@ -69,9 +71,9 @@ const ControlKnob: React.FC<ControlKnobProps> = ({
   }, [isDragging, handleMouseMove, handleMouseUp]);
 
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex flex-col items-center gap-1 group/knob">
       <div 
-        className="relative select-none group cursor-ns-resize"
+        className="relative select-none cursor-ns-resize"
         style={{ width: size, height: size }}
         onMouseDown={handleMouseDown}
         onDoubleClick={handleDoubleClick}
@@ -116,6 +118,13 @@ const ControlKnob: React.FC<ControlKnobProps> = ({
             className="transition-transform duration-75 ease-out"
           />
         </svg>
+        
+        {/* Hover Value Tooltip */}
+        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/knob:opacity-100 transition-opacity pointer-events-none bg-black/80 rounded-full backdrop-blur-sm">
+             <span className="text-[10px] font-mono font-bold text-white">
+               {formatValue ? formatValue(value) : Math.round(value)}
+             </span>
+        </div>
       </div>
       <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 select-none">
         {label}

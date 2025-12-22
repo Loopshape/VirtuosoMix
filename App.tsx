@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc, Play } from 'lucide-react';
+import { Mic2, Zap, LayoutDashboard, Settings, Volume2, Disc, Play, Activity } from 'lucide-react';
 import Deck, { DeckHandle } from './components/Deck';
-import { AudioEngine, PlaylistItem, DeckId } from './types';
+import { AudioEngine, PlaylistItem, DeckId, CrossfaderCurve } from './types';
 
 const App: React.FC = () => {
   const [engine, setEngine] = useState<AudioEngine | null>(null);
   const [crossfader, setCrossfader] = useState(0); // -1 (A) to 1 (B)
+  const [curve, setCurve] = useState<CrossfaderCurve>('constantPower');
   const [masterVolume, setMasterVolume] = useState(0.8);
   const [automixEnabled, setAutomixEnabled] = useState(false);
   const [activeDeck, setActiveDeck] = useState<'A' | 'B'>('A');
@@ -37,12 +38,35 @@ const App: React.FC = () => {
     }
   }, [masterVolume, engine]);
 
-  // Calculate deck gains based on crossfader
-  // Linear crossfade power curve
-  const deckAGain = crossfader <= 0 ? 1 : 1 - Math.abs(crossfader);
-  const deckBGain = crossfader >= 0 ? 1 : 1 - Math.abs(crossfader);
+  // Calculate deck gains based on crossfader curve
+  const calculateGains = (faderValue: number, curveType: CrossfaderCurve) => {
+    // Map -1..1 to 0..1 where 0 is full Deck A, 1 is full Deck B
+    const t = (faderValue + 1) / 2;
+    
+    let gainA = 0;
+    let gainB = 0;
 
-  // Fix: Move handleSync declaration before handleTimeUpdate
+    switch (curveType) {
+      case 'linear':
+        gainA = 1 - t;
+        gainB = t;
+        break;
+      case 'constantPower':
+        // Standard Cosine/Sine Law
+        gainA = Math.cos(t * Math.PI / 2);
+        gainB = Math.sin(t * Math.PI / 2);
+        break;
+      case 'exponential':
+        // Sharp cut at edges
+        gainA = Math.pow(1 - t, 3);
+        gainB = Math.pow(t, 3);
+        break;
+    }
+    return { gainA, gainB };
+  };
+
+  const { gainA: deckAGain, gainB: deckBGain } = calculateGains(crossfader, curve);
+
   const handleSync = useCallback((initiatingDeckId: 'A' | 'B') => {
     const deckA = deckARef.current;
     const deckB = deckBRef.current;
@@ -62,7 +86,6 @@ const App: React.FC = () => {
 
     if (bpmA === bpmB) {
       console.log("BPMs are already matched.");
-      // Optionally reset playback rates to 1 if already matched? Or just leave them.
       return;
     }
 
@@ -84,15 +107,10 @@ const App: React.FC = () => {
     }
 
     const newPlaybackRate = fasterBPM / slowerBPM;
-
-    // Clamp playback rate to sensible limits (e.g., 0.5 to 1.5)
     const clampedRate = Math.max(0.5, Math.min(1.5, newPlaybackRate));
 
     slowerDeckRef.setPlaybackRate(clampedRate);
     console.log(`Deck ${slowerDeckId} (BPM ${slowerBPM}) synced to ${fasterBPM} BPM. Playback rate set to ${clampedRate.toFixed(2)}.`);
-
-    // Note: Phase alignment is more complex and not implemented here.
-    // It would typically involve adjusting currentTime to align beats once BPMs are matched.
 
   }, [deckARef, deckBRef]);
 
@@ -121,10 +139,9 @@ const App: React.FC = () => {
 
          if (nextTrack) {
             console.log(`Automix: Loading next track '${nextTrack.title}' to Deck ${nextDeck}`);
-            await nextDeckRef.setFileAndPlay(nextTrack.file); // Load the file
-            // give a small delay for the track to load and be ready to play
+            await nextDeckRef.setFileAndPlay(nextTrack.file); 
             await new Promise(resolve => setTimeout(resolve, 500)); 
-            nextDeckRef.play(); // Start playback of the next track
+            nextDeckRef.play(); 
 
             if (nextDeck === 'A') {
               setCurrentPlaylistIndexA(nextTrackIndex);
@@ -132,13 +149,8 @@ const App: React.FC = () => {
               setCurrentPlaylistIndexB(nextTrackIndex);
             }
 
-            // Attempt to sync BPM if both tracks have detected BPMs
-            // Now handleSync doesn't take targetBPM, it figures it out
             handleSync(nextDeck); 
-            
             performAutomixTransition(nextDeck);
-         } else {
-            console.warn("Automix: No next track in playlist.");
          }
       }
     }
@@ -157,7 +169,6 @@ const App: React.FC = () => {
       step++;
       setCrossfader(prev => {
         const next = prev + stepValue;
-        // Clamp
         if (targetDeck === 'A' && next < -1) return -1;
         if (targetDeck === 'B' && next > 1) return 1;
         return next;
@@ -166,7 +177,6 @@ const App: React.FC = () => {
       if (step >= steps) {
         clearInterval(interval);
         setActiveDeck(targetDeck);
-        // Ensure the inactive deck pauses after transition completes
         const inactiveDeckRef = targetDeck === 'A' ? deckBRef.current : deckARef.current;
         inactiveDeckRef?.pause();
       }
@@ -175,7 +185,6 @@ const App: React.FC = () => {
 
   const handleTrackEnd = (deckId: 'A' | 'B') => {
     if (automixEnabled && deckId === activeDeck && playlist.length > 0) {
-       // Failsafe if timeupdate missed it, directly initiate next track load
        const currentDeckIndex = deckId === 'A' ? currentPlaylistIndexA : currentPlaylistIndexB;
        if (currentDeckIndex === null) return;
 
@@ -189,7 +198,6 @@ const App: React.FC = () => {
           if (nextTrack) {
              console.log(`Automix (TrackEnd): Loading next track '${nextTrack.title}' to Deck ${nextDeck}`);
              nextDeckRef.setFileAndPlay(nextTrack.file);
-             // Ensure it plays quickly after loading
              const playDelay = setTimeout(() => {
                nextDeckRef.play();
                if (nextDeck === 'A') {
@@ -198,54 +206,43 @@ const App: React.FC = () => {
                  setCurrentPlaylistIndexB(nextTrackIndex);
                }
                clearTimeout(playDelay);
-             }, 500); // Small delay to allow file to be set
+             }, 500); 
              
-             // Attempt to sync BPM if both tracks have detected BPMs
-             // Now handleSync doesn't take targetBPM, it figures it out
              handleSync(nextDeck);
-             
              performAutomixTransition(nextDeck);
           }
        }
-    } else if (deckId === activeDeck) { // If automix not enabled or playlist empty, just pause
+    } else if (deckId === activeDeck) { 
       (deckId === 'A' ? deckARef.current : deckBRef.current)?.pause();
     }
   };
 
-  // Callbacks for Decks
   const onDeckATrackLoaded = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
-    // This is called when a track finishes loading on Deck A
     console.log(`Deck A loaded: ${title}, BPM: ${bpm}, Duration: ${duration}`);
   }, []);
 
   const onDeckBTrackLoaded = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
-    // This is called when a track finishes loading on Deck B
     console.log(`Deck B loaded: ${title}, BPM: ${bpm}, Duration: ${duration}`);
   }, []);
 
   const onDeckAAddToPlaylist = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
     addTrackToPlaylist(file, bpm, duration, title);
-  }, [playlist]); // Added playlist to dependency array
+  }, [playlist]);
 
   const onDeckBAddToPlaylist = useCallback((file: File, bpm: number | null, duration: number, title: string) => {
     addTrackToPlaylist(file, bpm, duration, title);
-  }, [playlist]); // Added playlist to dependency array
+  }, [playlist]);
 
-  // Playlist management functions
   const addTrackToPlaylist = (file: File, bpm: number | null, duration: number, title: string) => {
-    // Basic deduplication by file name
     if (!playlist.some(item => item.file.name === file.name)) {
       const newItem: PlaylistItem = {
-        id: crypto.randomUUID(), // Unique ID for each playlist item
+        id: crypto.randomUUID(),
         file,
         title,
         duration,
         bpm,
       };
       setPlaylist(prev => [...prev, newItem]);
-      console.log(`Added '${title}' to playlist.`);
-    } else {
-      console.log(`'${title}' is already in the playlist.`);
     }
   };
 
@@ -254,25 +251,20 @@ const App: React.FC = () => {
     if (trackToLoad) {
       const targetDeckRef = deckId === 'A' ? deckARef.current : deckBRef.current;
       if (targetDeckRef) {
-        targetDeckRef.pause(); // Pause current track on deck
-        await targetDeckRef.setFileAndPlay(trackToLoad.file); // Load new track
-        // After loading, the deck's useEffect will re-initialize and call onTrackLoaded
-        // which will update its internal state including BPM.
+        targetDeckRef.pause(); 
+        await targetDeckRef.setFileAndPlay(trackToLoad.file); 
         
-        // Update current playlist index for the deck
         if (deckId === 'A') {
           setCurrentPlaylistIndexA(index);
         } else {
           setCurrentPlaylistIndexB(index);
         }
-        console.log(`Loaded '${trackToLoad.title}' to Deck ${deckId}`);
       }
     }
   };
 
   const removeTrackFromPlaylist = (trackId: string) => {
     setPlaylist(prev => prev.filter(item => item.id !== trackId));
-    // Also reset currentPlaylistIndex if the removed track was loaded
     if (currentPlaylistIndexA !== null && playlist[currentPlaylistIndexA]?.id === trackId) {
       setCurrentPlaylistIndexA(null);
     }
@@ -364,10 +356,10 @@ const App: React.FC = () => {
              onTrackEnd={() => handleTrackEnd('A')}
              onTimeUpdate={(c, d) => handleTimeUpdate('A', c, d)}
              color="#06b6d4"
-             onSync={() => handleSync('A')} // Updated
+             onSync={() => handleSync('A')} 
              onTrackLoaded={onDeckATrackLoaded}
              onAddToPlaylist={onDeckAAddToPlaylist}
-             initialFile={null} // Controlled by loadPlaylistItemToDeck
+             initialFile={null} 
            />
         </div>
 
@@ -375,12 +367,26 @@ const App: React.FC = () => {
         <div className="col-span-2 h-full bg-zinc-900 rounded-xl border border-zinc-800 flex flex-col items-center py-6 px-2 shadow-2xl relative">
            
            {/* Mixer Header */}
-           <div className="mb-6 text-center">
-             <span className="text-xs font-bold text-zinc-500 tracking-widest">MIXER</span>
+           <div className="mb-6 text-center w-full">
+             <span className="text-xs font-bold text-zinc-500 tracking-widest block mb-4">MIXER</span>
+             
+             {/* Curve Selector */}
+             <div className="flex flex-col gap-1 mb-2">
+                <span className="text-[10px] text-zinc-600 font-bold">CURVE</span>
+                <select 
+                   value={curve}
+                   onChange={(e) => setCurve(e.target.value as CrossfaderCurve)}
+                   className="bg-zinc-950 text-xs text-zinc-300 border border-zinc-800 rounded p-1 outline-none"
+                >
+                  <option value="linear">LINEAR</option>
+                  <option value="constantPower">POWER</option>
+                  <option value="exponential">SHARP</option>
+                </select>
+             </div>
            </div>
 
            {/* Levels Visual (Fake) */}
-           <div className="flex gap-4 h-32 mb-6 w-full justify-center px-4">
+           <div className="flex gap-4 h-32 mb-6 w-full justify-center px-4 mt-auto">
               <div className="w-4 h-full bg-zinc-950 rounded border border-zinc-800 relative overflow-hidden">
                 <div 
                    className="absolute bottom-0 w-full bg-cyan-500 transition-all duration-75" 
@@ -404,11 +410,7 @@ const App: React.FC = () => {
                    max="1"
                    step="0.01"
                    value={crossfader}
-                   onChange={(e) => {
-                     setCrossfader(parseFloat(e.target.value));
-                     // Disable automix manual override if user touches fader? 
-                     // For now, keep it simple.
-                   }}
+                   onChange={(e) => setCrossfader(parseFloat(e.target.value))}
                    className="w-full h-full opacity-0 absolute z-20 cursor-pointer"
                  />
                  {/* Visual Fader Handle */}
@@ -442,10 +444,10 @@ const App: React.FC = () => {
              onTrackEnd={() => handleTrackEnd('B')}
              onTimeUpdate={(c, d) => handleTimeUpdate('B', c, d)}
              color="#f43f5e"
-             onSync={() => handleSync('B')} // Updated
+             onSync={() => handleSync('B')} 
              onTrackLoaded={onDeckBTrackLoaded}
              onAddToPlaylist={onDeckBAddToPlaylist}
-             initialFile={null} // Controlled by loadPlaylistItemToDeck
+             initialFile={null} 
            />
         </div>
 

@@ -1,5 +1,7 @@
 export type DeckId = 'A' | 'B';
 
+export type CrossfaderCurve = 'linear' | 'constantPower' | 'exponential';
+
 export interface DeckState {
   id: DeckId;
   file: File | null;
@@ -17,7 +19,7 @@ export interface DeckState {
     mid: number;
     low: number;
   };
-  cues: number[];
+  cues: (number | null)[];
   bpm: number | null; // Added for BPM detection
 }
 

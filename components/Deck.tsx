@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
-import { Play, Pause, Square, Upload, FastForward, Rewind, Plus, Minus, RotateCcw, Loader, Disc, ListPlus } from 'lucide-react';
+import { Play, Pause, Upload, RotateCcw, Loader, Disc, ListPlus, FastForward, Rewind, X } from 'lucide-react';
 import ControlKnob from './ControlKnob';
 import Visualizer from './Visualizer';
+import Waveform from './Waveform';
 import { DeckId } from '../types';
 
 interface DeckProps {
@@ -13,10 +14,10 @@ interface DeckProps {
   onTrackEnd: () => void;
   onTimeUpdate: (current: number, duration: number) => void;
   color: string;
-  onSync: () => void; // Changed: No longer passes targetBPM, App.tsx handles comparison
+  onSync: () => void;
   onTrackLoaded: (file: File, bpm: number | null, duration: number, title: string) => void;
   onAddToPlaylist: (file: File, bpm: number | null, duration: number, title: string) => void;
-  initialFile?: File | null; // For loading from playlist
+  initialFile?: File | null;
 }
 
 export interface DeckHandle {
@@ -30,8 +31,8 @@ export interface DeckHandle {
   getBpm: () => number | null;
   setPlaybackRate: (rate: number) => void;
   getPlaybackRate: () => number;
-  setFileAndPlay: (file: File) => void; // New for loading from playlist
-  getCurrentFile: () => File | null; // Expose current file
+  setFileAndPlay: (file: File) => void;
+  getCurrentFile: () => File | null;
 }
 
 const Deck = forwardRef<DeckHandle, DeckProps>(({ 
@@ -42,7 +43,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   onTrackEnd, 
   onTimeUpdate,
   color,
-  onSync, // Changed
+  onSync,
   onTrackLoaded,
   onAddToPlaylist,
   initialFile
@@ -53,7 +54,8 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
-  const [volume, setVolume] = useState(1); // Internal channel fader
+  const [playbackRateOffset, setPlaybackRateOffset] = useState(0); // For pitch bend
+  const [volume, setVolume] = useState(1); 
   const [bpm, setBpm] = useState<number | null>(null);
   const [isBpmDetecting, setIsBpmDetecting] = useState(false);
   
@@ -62,15 +64,18 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   const [eqMid, setEqMid] = useState(0);
   const [eqLow, setEqLow] = useState(0);
 
+  // Hot Cues
+  const [hotCues, setHotCues] = useState<(number | null)[]>([null, null, null, null]);
+
   // Audio Refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const filtersRef = useRef<{ low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode } | null>(null);
-  // const audioBufferRef = useRef<AudioBuffer | null>(null); // Not strictly needed as decodedBuffer is used directly
+  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
 
-  // UseImperativeHandle for Automix control and Sync
+  // UseImperativeHandle
   useImperativeHandle(ref, () => ({
     play: () => {
       if (audioRef.current) {
@@ -84,14 +89,8 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
         setIsPlaying(false);
       }
     },
-    fadeIn: (dur) => {
-       // Logic handled by crossfader prop in parent usually, 
-       // but we can animate internal volume if needed.
-       // For this app, parent drives crossfaderGain.
-    },
-    fadeOut: (dur) => {
-       // Parent drives crossfaderGain.
-    },
+    fadeIn: (dur) => {},
+    fadeOut: (dur) => {},
     isPlaying,
     getDuration: () => duration,
     getCurrentTime: () => currentTime,
@@ -100,35 +99,33 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     getPlaybackRate: () => playbackRate,
     setFileAndPlay: (newFile: File) => {
       setFile(newFile);
-      // Reset state for new file
       setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
       setBpm(null);
-      // Actual playback will start once useEffect re-initializes audio
+      setHotCues([null, null, null, null]);
     },
     getCurrentFile: () => file,
   }));
 
-  // BPM Detection Function (simplified autocorrelation)
-  const detectBPM = async (audioBuffer: AudioBuffer): Promise<number | null> => {
+  // BPM Detection Function
+  const detectBPM = async (buffer: AudioBuffer): Promise<number | null> => {
     if (!audioContext) return null;
     setIsBpmDetecting(true);
     setBpm(null);
 
     try {
       const offlineContext = new OfflineAudioContext(
-        audioBuffer.numberOfChannels,
-        audioBuffer.length,
-        audioBuffer.sampleRate
+        buffer.numberOfChannels,
+        buffer.length,
+        buffer.sampleRate
       );
       const source = offlineContext.createBufferSource();
-      source.buffer = audioBuffer;
+      source.buffer = buffer;
 
-      // Filter to isolate bass frequencies (where beats are prominent)
       const filter = offlineContext.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 150; // Cutoff for bass
+      filter.frequency.value = 150; 
       filter.Q.value = 1;
 
       source.connect(filter);
@@ -139,17 +136,17 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       const data = renderedBuffer.getChannelData(0);
       const sampleRate = renderedBuffer.sampleRate;
 
-      const max_frequency = 200; // Max BPM to check (e.g., 200 BPM = 3.33 Hz)
-      const min_frequency = 60; // Min BPM to check (e.g., 60 BPM = 1 Hz)
+      const max_frequency = 200; 
+      const min_frequency = 60; 
 
-      // Simple autocorrelation for peak detection
       const correlations: number[] = [];
-      const maxLag = Math.floor(sampleRate / min_frequency * 2); // Max lag to check for 60 BPM (2 beats)
-      const minLag = Math.floor(sampleRate / max_frequency * 0.5); // Min lag to check for 200 BPM (half beat)
+      const maxLag = Math.floor(sampleRate / min_frequency * 2); 
+      const minLag = Math.floor(sampleRate / max_frequency * 0.5); 
 
       for (let lag = minLag; lag < maxLag; lag++) {
         let correlation = 0;
-        for (let i = 0; i < data.length - lag; i++) {
+        // Optimization: Step larger to save CPU
+        for (let i = 0; i < data.length - lag; i += 4) {
           correlation += data[i] * data[i + lag];
         }
         correlations.push(correlation);
@@ -166,7 +163,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
       if (bestLag > 0) {
         const bpm = 60 * sampleRate / bestLag;
-        return Math.round(bpm * 10) / 10; // Round to 1 decimal place
+        return Math.round(bpm * 10) / 10; 
       } else {
         return null;
       }
@@ -178,7 +175,6 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     }
   };
 
-  // Effect to handle initial file loading or external file changes
   useEffect(() => {
     if (initialFile && initialFile !== file) {
       setFile(initialFile);
@@ -186,15 +182,15 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       setCurrentTime(0);
       setDuration(0);
       setBpm(null);
+      setHotCues([null, null, null, null]);
     }
   }, [initialFile, file]);
 
-  // Initialize Audio Logic when File Loaded
+  // Audio Init
   useEffect(() => {
     if (!file || !audioContext || !masterGainNode) return;
 
     const loadAudioAndDetectBPM = async () => {
-      // Clean up previous audio resources
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = '';
@@ -208,24 +204,19 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       if (gainNodeRef.current) gainNodeRef.current.disconnect();
       if (analyserRef.current) analyserRef.current.disconnect();
 
-
-      // Create Audio Element
       const audio = new Audio();
       audio.crossOrigin = "anonymous";
       audioRef.current = audio;
 
-      // Read file as ArrayBuffer for BPM detection
       const arrayBuffer = await file.arrayBuffer();
       const decodedBuffer = await audioContext.decodeAudioData(arrayBuffer);
-      // audioBufferRef.current = decodedBuffer; // No longer storing this ref
+      setAudioBuffer(decodedBuffer); // Store for waveform
 
-      // Set audio src using object URL for HTMLAudioElement playback
       audio.src = URL.createObjectURL(new Blob([arrayBuffer], { type: file.type }));
 
       const detectedBpm = await detectBPM(decodedBuffer);
       setBpm(detectedBpm);
 
-      // Create Nodes
       const source = audioContext.createMediaElementSource(audio);
       const low = audioContext.createBiquadFilter();
       const mid = audioContext.createBiquadFilter();
@@ -233,7 +224,6 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       const gain = audioContext.createGain();
       const analyser = audioContext.createAnalyser();
 
-      // Configure Nodes
       low.type = 'lowshelf';
       low.frequency.value = 320;
       mid.type = 'peaking';
@@ -244,7 +234,6 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
       gain.gain.value = volume * crossfaderGain;
 
-      // Routing: Source -> Low -> Mid -> High -> Gain -> Analyser -> Master
       source.connect(low);
       low.connect(mid);
       mid.connect(high);
@@ -252,16 +241,13 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       gain.connect(analyser);
       analyser.connect(masterGainNode);
 
-      // Store refs
       sourceNodeRef.current = source;
       filtersRef.current = { low, mid, high };
       gainNodeRef.current = gain;
       analyserRef.current = analyser;
 
-      // Event Listeners
       audio.addEventListener('loadedmetadata', () => {
         setDuration(audio.duration);
-        // Call onTrackLoaded only when all metadata is available
         onTrackLoaded(file, detectedBpm, audio.duration, file.name.replace(/\.[^/.]+$/, ""));
       });
       audio.addEventListener('timeupdate', () => {
@@ -289,21 +275,19 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       }
       if (gainNodeRef.current) gainNodeRef.current.disconnect();
       if (analyserRef.current) analyserRef.current.disconnect();
-      setBpm(null); // Clear BPM on unmount/new file
+      setBpm(null); 
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, audioContext, masterGainNode]);
 
-  // Reactive Updates
+  // Combined Playback Rate (Slider + Bend)
   useEffect(() => {
     if (audioRef.current) {
-      audioRef.current.playbackRate = playbackRate;
+      audioRef.current.playbackRate = Math.max(0.1, playbackRate + playbackRateOffset);
     }
-  }, [playbackRate]);
+  }, [playbackRate, playbackRateOffset]);
 
   useEffect(() => {
     if (gainNodeRef.current && audioContext) {
-      // Apply crossfader curve (simple linear for now, can be logarithmic)
       gainNodeRef.current.gain.setTargetAtTime(volume * crossfaderGain, audioContext.currentTime, 0.1);
     }
   }, [volume, crossfaderGain, audioContext]);
@@ -323,6 +307,7 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
       setCurrentTime(0);
       setDuration(0);
       setBpm(null);
+      setHotCues([null, null, null, null]);
     }
   };
 
@@ -341,12 +326,9 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   };
 
   const handleCue = (idx: number) => {
-    // Simple Hot Cue Logic: If not set, set it. If set, jump to it.
-    // For this demo, we'll just have fixed jump points or 'restart'
     if (audioRef.current) {
-        audioRef.current.currentTime = 0; // Cue usually means return to start or temp Cue
+        audioRef.current.currentTime = 0; 
         if(!isPlaying) {
-           // Preview
            audioRef.current.play().then(() => setTimeout(() => audioRef.current?.pause(), 300));
         }
     }
@@ -360,7 +342,6 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!audioRef.current || !duration || duration === 0) return;
-
     const progressBar = e.currentTarget;
     const clickX = e.clientX - progressBar.getBoundingClientRect().left;
     const newTime = (clickX / progressBar.offsetWidth) * duration;
@@ -370,126 +351,187 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
   const handleAddTrackToPlaylist = () => {
     if (file && bpm !== null && duration > 0) {
       onAddToPlaylist(file, bpm, duration, file.name.replace(/\.[^/.]+$/, ""));
-    } else {
-      console.warn("Cannot add to playlist: track not fully loaded or BPM not detected.");
     }
   };
 
+  // Hot Cues Logic
+  const handleHotCueClick = (index: number) => {
+    if (!audioRef.current) return;
+    
+    if (hotCues[index] !== null) {
+      // Jump to cue
+      audioRef.current.currentTime = hotCues[index]!;
+      // Optional: Play on jump?
+      if (!isPlaying) {
+         audioRef.current.play();
+         setIsPlaying(true);
+      }
+    } else {
+      // Set cue
+      const newCues = [...hotCues];
+      newCues[index] = audioRef.current.currentTime;
+      setHotCues(newCues);
+    }
+  };
+
+  const handleClearCue = (e: React.MouseEvent, index: number) => {
+    e.stopPropagation();
+    const newCues = [...hotCues];
+    newCues[index] = null;
+    setHotCues(newCues);
+  };
+
+  // Pitch Bend Logic
+  const startPitchBend = (direction: 'up' | 'down') => {
+    setPlaybackRateOffset(direction === 'up' ? 0.04 : -0.04); // 4% bend
+  };
+  const stopPitchBend = () => {
+    setPlaybackRateOffset(0);
+  };
+
+  const formatDb = (val: number) => `${val > 0 ? '+' : ''}${Math.round(val)} dB`;
+
   return (
     <div className={`flex flex-col h-full bg-panel rounded-xl overflow-hidden border border-zinc-700 shadow-2xl relative ${isPlaying ? `shadow-[${color}]` : ''}`}>
-      {/* Visualizer Top */}
-      <div className="h-32 bg-black relative border-b border-zinc-800">
-        <Visualizer analyser={analyserRef.current} isPlaying={isPlaying} color={color} />
-        <div className="absolute top-2 left-2 text-xs font-mono text-white/50 bg-black/50 px-2 py-1 rounded-br-lg">
-            {file ? `${file.name.replace(/\.[^/.]+$/, "").substring(0, 30)}${file.name.length > 30 ? '...' : ''}` : 'NO TRACK LOADED'}
-        </div>
-        
-        {/* BPM Display */}
-        <div className="absolute top-2 right-2 flex items-center gap-2 bg-black/50 px-2 py-1 rounded-bl-lg">
-          {isBpmDetecting ? (
-            <Loader size={12} className="text-zinc-400 animate-spin" />
-          ) : (
-            <Disc size={12} className="text-zinc-400" />
-          )}
-          <span className="font-mono text-sm font-bold tracking-widest" style={{ color: color }}>
-            {isBpmDetecting ? 'DETECTING...' : (bpm ? `${bpm} BPM` : 'N/A BPM')}
-          </span>
+      {/* Visualizer & Waveform */}
+      <div className="bg-black relative border-b border-zinc-800 flex flex-col">
+        {/* Spectral Viz */}
+        <div className="h-24 relative">
+             <Visualizer analyser={analyserRef.current} isPlaying={isPlaying} color={color} />
+             <div className="absolute top-2 left-2 text-xs font-mono text-white/50 bg-black/50 px-2 py-1 rounded-br-lg">
+                {file ? `${file.name.replace(/\.[^/.]+$/, "").substring(0, 30)}${file.name.length > 30 ? '...' : ''}` : 'NO TRACK LOADED'}
+            </div>
+             <div className="absolute top-2 right-2 flex items-center gap-2 bg-black/50 px-2 py-1 rounded-bl-lg">
+                {isBpmDetecting ? (
+                    <Loader size={12} className="text-zinc-400 animate-spin" />
+                ) : (
+                    <Disc size={12} className="text-zinc-400" />
+                )}
+                <span className="font-mono text-sm font-bold tracking-widest" style={{ color: color }}>
+                    {isBpmDetecting ? 'DETECTING...' : (bpm ? `${bpm} BPM` : 'N/A BPM')}
+                </span>
+             </div>
         </div>
 
-        {/* Time Display and Seek Bar */}
-        <div className="absolute bottom-0 left-0 right-0 p-2">
-          <div 
-            className="w-full h-2 bg-zinc-800 rounded-full cursor-pointer relative overflow-hidden group"
-            onClick={handleSeek}
-            aria-label="Seek track position"
-            role="progressbar"
-            aria-valuenow={currentTime}
-            aria-valuemin={0}
-            aria-valuemax={duration}
-          >
-            <div 
-              className="h-full rounded-full transition-all duration-75 ease-out" 
+        {/* Waveform */}
+        <div className="h-16 border-t border-zinc-900">
+           <Waveform buffer={audioBuffer} currentTime={currentTime} duration={duration} color={color} />
+        </div>
+
+        {/* Seek Bar (Small line below waveform) */}
+        <div className="relative h-2 bg-zinc-800 cursor-pointer group" onClick={handleSeek}>
+             <div 
+              className="h-full transition-all duration-75 ease-out" 
               style={{ 
                 width: `${(currentTime / duration) * 100 || 0}%`,
                 backgroundColor: color,
-                boxShadow: `0 0 8px 0px ${color}`
               }}
             ></div>
-            <div 
-              className="absolute top-0 h-full rounded-full cursor-grab opacity-0 group-hover:opacity-100 transition-opacity" 
-              style={{ 
-                left: `calc(${(currentTime / duration) * 100 || 0}% - 8px)`, 
-                width: '16px', 
-                backgroundColor: color,
-              }}
-            ></div>
-          </div>
-          <div className="flex justify-between text-[10px] font-mono font-bold text-zinc-400 mt-1">
+        </div>
+        <div className="flex justify-between text-[10px] font-mono font-bold text-zinc-400 px-2 py-1 bg-zinc-950">
             <span>{formatTime(currentTime)}</span>
             <span>{formatTime(duration)}</span>
-          </div>
         </div>
       </div>
 
       {/* Main Controls Area */}
       <div className="flex-1 flex flex-col p-4 gap-4">
         
-        {/* Jog Wheel & Transport */}
+        {/* Middle Section: EQ, Platter, Pitch */}
         <div className="flex flex-row gap-4 items-center justify-between">
-           {/* EQ Section */}
+           {/* EQ Section with dB display */}
            <div className="flex flex-col gap-2 bg-zinc-900/50 p-2 rounded-lg border border-zinc-800">
-             <ControlKnob label="HIGH" value={eqHigh} min={-20} max={20} onChange={setEqHigh} color={color} size={48} defaultValue={0} />
-             <ControlKnob label="MID" value={eqMid} min={-20} max={20} onChange={setEqMid} color={color} size={48} defaultValue={0} />
-             <ControlKnob label="LOW" value={eqLow} min={-20} max={20} onChange={setEqLow} color={color} size={48} defaultValue={0} />
+             <ControlKnob label="HIGH" value={eqHigh} min={-26} max={6} onChange={setEqHigh} color={color} size={48} defaultValue={0} formatValue={formatDb} />
+             <ControlKnob label="MID" value={eqMid} min={-26} max={6} onChange={setEqMid} color={color} size={48} defaultValue={0} formatValue={formatDb} />
+             <ControlKnob label="LOW" value={eqLow} min={-26} max={6} onChange={setEqLow} color={color} size={48} defaultValue={0} formatValue={formatDb} />
            </div>
 
            {/* Jog / Platter */}
            <div className="relative group">
               <div 
-                className={`w-40 h-40 rounded-full border-4 border-zinc-800 flex items-center justify-center bg-zinc-900 shadow-inner overflow-hidden ${isPlaying ? 'animate-spin-slow' : ''}`}
+                className={`w-36 h-36 rounded-full border-4 border-zinc-800 flex items-center justify-center bg-zinc-900 shadow-inner overflow-hidden ${isPlaying ? 'animate-spin-slow' : ''}`}
                 style={{ borderColor: isPlaying ? color : '#27272a' }}
               >
-                 <div className="w-36 h-36 rounded-full border border-zinc-700 bg-[conic-gradient(var(--tw-gradient-stops))] from-zinc-800 via-zinc-900 to-zinc-800 opacity-80"></div>
+                 <div className="w-32 h-32 rounded-full border border-zinc-700 bg-[conic-gradient(var(--tw-gradient-stops))] from-zinc-800 via-zinc-900 to-zinc-800 opacity-80"></div>
                  <div className="absolute w-full h-1 bg-white/20"></div>
                  <div className="absolute h-full w-1 bg-white/20"></div>
               </div>
            </div>
 
-           {/* Pitch Slider */}
-           <div className="h-48 w-12 bg-zinc-950 rounded-lg border border-zinc-800 relative flex justify-center py-2">
-              <input 
-                type="range" 
-                min="0.5" 
-                max="1.5" 
-                step="0.01"
-                value={playbackRate}
-                onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
-                className="absolute w-40 h-40 -rotate-90 origin-center top-4 slider-thumb-hidden" // CSS rotation hack for vertical slider
-              />
-              {/* Custom Thumb */}
-              <div 
-                className="absolute w-8 h-8 bg-zinc-300 rounded shadow-lg border border-zinc-400 z-10 pointer-events-none transition-all duration-75 ease-out"
-                style={{ 
-                  top: `calc(${((1.5 - playbackRate) / 1.0) * 100}% - 16px)`, // 1.0 is range (1.5-0.5)
-                  left: '50%',
-                  transform: 'translateX(-50%)'
-                }}
-              >
-                <div className="w-0.5 h-4 bg-zinc-400 mx-auto mt-2"></div>
-              </div>
-              <div 
-                className="absolute bottom-2 text-[10px] font-mono font-bold text-center w-full pointer-events-none"
-                style={{ color: playbackRate === 1 ? '#10b981' : color }}
-              >
-                {Math.round((playbackRate - 1) * 100)}%
-              </div>
-              <button 
-                 onClick={() => setPlaybackRate(1)}
-                 className="absolute -top-6 text-[10px] text-zinc-500 hover:text-white"
-              >
-                RESET
-              </button>
+           {/* Pitch Slider with Bend Buttons */}
+           <div className="flex flex-col items-center gap-2">
+               <div className="h-40 w-10 bg-zinc-950 rounded-lg border border-zinc-800 relative flex justify-center py-2">
+                  <input 
+                    type="range" 
+                    min="0.92" 
+                    max="1.08" 
+                    step="0.001"
+                    value={playbackRate}
+                    onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+                    className="absolute w-36 h-36 -rotate-90 origin-center top-2 slider-thumb-hidden" 
+                  />
+                  <div 
+                    className="absolute w-8 h-6 bg-zinc-300 rounded shadow-lg border border-zinc-400 z-10 pointer-events-none transition-all duration-75 ease-out flex items-center justify-center"
+                    style={{ 
+                      top: `calc(${((1.08 - playbackRate) / 0.16) * 100}% - 12px)`,
+                      left: '50%',
+                      transform: 'translateX(-50%)'
+                    }}
+                  >
+                    <div className="w-4 h-0.5 bg-zinc-500"></div>
+                  </div>
+                  {/* Zero Mark */}
+                  <div className="absolute top-1/2 w-full h-0.5 bg-zinc-700 -z-0"></div>
+                  
+                  <button 
+                     onClick={() => setPlaybackRate(1)}
+                     className="absolute -top-5 text-[9px] text-zinc-500 hover:text-white uppercase"
+                  >
+                    Reset
+                  </button>
+               </div>
+               
+               <div className="flex flex-col gap-1 w-full">
+                   <button 
+                     onMouseDown={() => startPitchBend('down')} 
+                     onMouseUp={stopPitchBend}
+                     onMouseLeave={stopPitchBend}
+                     className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-bold py-1 rounded border-b-2 border-zinc-900 active:border-b-0 active:translate-y-[2px]"
+                   >
+                     -
+                   </button>
+                   <button 
+                     onMouseDown={() => startPitchBend('up')} 
+                     onMouseUp={stopPitchBend}
+                     onMouseLeave={stopPitchBend}
+                     className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-bold py-1 rounded border-b-2 border-zinc-900 active:border-b-0 active:translate-y-[2px]"
+                   >
+                     +
+                   </button>
+               </div>
+               <div className="text-[10px] font-mono text-zinc-500">{Math.round((playbackRate - 1) * 100)}%</div>
            </div>
+        </div>
+
+        {/* Hot Cues */}
+        <div className="grid grid-cols-4 gap-2">
+            {hotCues.map((cue, idx) => (
+                <button
+                    key={idx}
+                    onClick={() => handleHotCueClick(idx)}
+                    className={`relative h-10 rounded border-b-2 active:border-b-0 active:translate-y-[1px] transition-all flex items-center justify-center text-xs font-bold ${cue !== null ? 'bg-cyan-900/50 border-cyan-800 text-cyan-200 shadow-[0_0_10px_rgba(6,182,212,0.2)]' : 'bg-zinc-800 border-zinc-900 text-zinc-500 hover:bg-zinc-750'}`}
+                >
+                    {idx + 1}
+                    {cue !== null && (
+                        <div 
+                           onClick={(e) => handleClearCue(e, idx)}
+                           className="absolute top-0.5 right-0.5 w-3 h-3 bg-black/50 rounded-full flex items-center justify-center hover:bg-red-500/80 cursor-pointer"
+                        >
+                            <X size={8} />
+                        </div>
+                    )}
+                </button>
+            ))}
         </div>
 
         {/* Playback Controls */}
@@ -518,17 +560,16 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
                 onClick={handleAddTrackToPlaylist}
                 className="flex-1 bg-zinc-800 hover:bg-zinc-700 rounded flex items-center justify-center"
                 disabled={!file || isBpmDetecting || bpm === null || duration === 0}
-                title={!file ? "Load track first" : (isBpmDetecting ? "Detecting BPM..." : "Add current track to playlist")}
              >
                <ListPlus size={16} className={`transition-colors ${file && !isBpmDetecting && bpm !== null ? 'text-blue-400' : 'text-zinc-400'}`} />
                <span className="ml-1 text-[10px] font-bold text-zinc-400">ADD</span>
              </button>
            </div>
+           
            <button 
-              onClick={() => onSync()} // Changed: No longer passes BPM, App.tsx handles comparison
+              onClick={() => onSync()}
               className="col-span-4 bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-2 rounded shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition-all flex items-center justify-center mt-2"
               disabled={isBpmDetecting || bpm === null || !file}
-              title={bpm === null ? "Load track & detect BPM first" : "Sync with other deck"}
            >
              <RotateCcw size={16} className={`transition-colors ${bpm !== null ? 'text-green-400' : 'text-zinc-400'}`} />
              <span className="ml-2 text-xs font-bold text-zinc-400">SYNC</span>
