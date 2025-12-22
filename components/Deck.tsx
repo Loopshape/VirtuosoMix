@@ -449,6 +449,11 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
     setActiveLoopSize(null);
   };
 
+  const clearAllPerformance = () => {
+    setHotCues([null, null, null, null]);
+    exitLoop();
+  };
+
   // Pitch Bend Logic
   const startPitchBend = (direction: 'up' | 'down') => {
     setPlaybackRateOffset(direction === 'up' ? 0.04 : -0.04); // 4% bend
@@ -595,6 +600,17 @@ const Deck = forwardRef<DeckHandle, DeckProps>(({
                </div>
                <div className="text-[10px] font-mono text-zinc-500">{Math.round((playbackRate - 1) * 100)}%</div>
            </div>
+        </div>
+
+        {/* Performance Pad Header */}
+        <div className="flex items-center justify-between px-1 -mb-2 mt-1">
+            <span className="text-[10px] font-bold text-zinc-600 tracking-wider">PADS</span>
+            <button 
+                onClick={clearAllPerformance}
+                className="text-[9px] font-bold text-zinc-600 hover:text-red-400 transition-colors uppercase"
+            >
+                Clear All
+            </button>
         </div>
 
         {/* Performance Pad (Cues & Loops) */}
